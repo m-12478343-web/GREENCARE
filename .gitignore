@@ -1,69 +1,184 @@
-# Prerequisites
-*.d
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
 
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 
-# Precompiled Headers
-*.gch
-*.pch
+/******** WIFI ********/
+char ssid[] = "ILA";
+char password[] = "12345678";
 
-# Linker files
-*.ilk
+/******** TELEGRAM ********/
+#define BOTtoken "8300297822:AAHMduivMxelCuaTcNQzFE2xvxVWVTX7cmg"
 
-# Debugger Files
-*.pdb
+WiFiClientSecure client;
+UniversalTelegramBot bot(BOTtoken, client);
 
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-*.so.*
+/******** OLED ********/
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
 
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
-# Fortran module files
-*.mod
-*.smod
+/******** PIN ********/
+#define SOIL_PIN 34
+#define RELAY_PIN 26
+#define LED_RED 18
+#define BUZZER 27
 
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
+/******** CALIBRATION ********/
+#define DRY 3500
+#define WET 1500
 
-# Executables
-*.exe
-*.out
-*.app
+String statusText = "";
+String lastStatus = "";
 
-# Build directories
-build/
-Build/
-build-*/
+unsigned long lastCheck = 0;
 
-# CMake generated files
-CMakeFiles/
-CMakeCache.txt
-cmake_install.cmake
-Makefile
-install_manifest.txt
-compile_commands.json
+/******** PUMP ********/
+void pumpON() { digitalWrite(RELAY_PIN, HIGH); }
+void pumpOFF() { digitalWrite(RELAY_PIN, LOW); }
 
-# Temporary files
-*.tmp
-*.log
-*.bak
-*.swp
+/******** READ SOIL ********/
+int readMoisture() {
+  int raw = analogRead(SOIL_PIN);
+  int moisture = map(raw, DRY, WET, 0, 100);
+  return constrain(moisture, 0, 100);
+}
 
-# vcpkg
-vcpkg_installed/
+/******** TELEGRAM HANDLER ********/
+void handleNewMessages(int numNewMessages) {
 
-# debug information files
-*.dwo
+  for (int i = 0; i < numNewMessages; i++) {
 
-# test output & cache
-Testing/
-.cache/
+    String chat_id = bot.messages[i].chat_id;
+    String text = bot.messages[i].text;
+
+    if (text == "/start") {
+      bot.sendMessage(chat_id,
+        "🌱 GreenCare Ready\n\n/cek = status tanaman",
+        "");
+    }
+
+    if (text == "/cek") {
+      int m = readMoisture();
+
+      String msg = "🌱 GreenCare Report\n\n";
+      msg += "Moisture: " + String(m) + "%\n";
+      msg += "Status: " + statusText;
+
+      bot.sendMessage(chat_id, msg, "");
+    }
+  }
+}
+
+/******** SETUP ********/
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(LED_RED, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+
+  pumpOFF();
+
+  /******** OLED FIX IMPORTANT ********/
+  Wire.begin(21, 22);
+
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println("OLED FAILED");
+    while (true);
+  }
+
+  display.clearDisplay();
+  display.display();
+
+  /******** WIFI ********/
+  WiFi.begin(ssid, password);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  client.setInsecure();
+
+  bot.sendMessage("8300297822", "🌱 GreenCare Online", "");
+}
+
+/******** LOOP ********/
+void loop() {
+
+  int moisture = readMoisture();
+
+  /***** LOGIC *****/
+  if (moisture >= 60) {
+    statusText = "NORMAL";
+    digitalWrite(LED_RED, LOW);
+    noTone(BUZZER);
+    pumpOFF();
+  }
+  else if (moisture >= 40) {
+    statusText = "NEED WATER";
+    digitalWrite(LED_RED, LOW);
+    noTone(BUZZER);
+    pumpOFF();
+  }
+  else {
+    statusText = "CRITICAL";
+    digitalWrite(LED_RED, HIGH);
+    tone(BUZZER, 1000);
+    pumpON();
+  }
+
+  /***** TELEGRAM ALERT *****/
+  if (statusText != lastStatus) {
+
+    String msg = "🌱 GreenCare Alert\n\n";
+    msg += "Moisture: " + String(moisture) + "%\n";
+    msg += "Status: " + statusText;
+
+    bot.sendMessage("8300297822", msg, "");
+
+    lastStatus = statusText;
+  }
+
+  /***** TELEGRAM CHECK ********/
+  if (millis() - lastCheck > 2000) {
+
+    int numNew = bot.getUpdates(bot.last_message_received + 1);
+
+    while (numNew) {
+      handleNewMessages(numNew);
+      numNew = bot.getUpdates(bot.last_message_received + 1);
+    }
+
+    lastCheck = millis();
+  }
+
+  /***** OLED DISPLAY ********/
+  display.clearDisplay();
+
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+
+  display.setCursor(0, 0);
+  display.println("GREENCARE");
+
+  display.setCursor(0, 20);
+  display.print("Moisture: ");
+  display.print(moisture);
+  display.println("%");
+
+  display.setCursor(0, 40);
+  display.print("Status: ");
+  display.println(statusText);
+
+  display.display();
+
+  delay(1000);
+}
